@@ -79,8 +79,8 @@ Requires `avr-gcc`, `avr-libc`, and `avrdude`.
 ```bash
 sudo apt install gcc-avr avr-libc binutils-avr avrdude
 
-git clone --recurse-submodules https://github.com/Corteil/EMF_space_unicorn
-cd EMF_space_unicorn
+git clone --recurse-submodules https://github.com/Corteil/tildagon-space-unicorn-hexpansion
+cd tildagon-space-unicorn-hexpansion
 
 make fuses  # MUST be run once on any new or replacement chip
 make        # build and flash
