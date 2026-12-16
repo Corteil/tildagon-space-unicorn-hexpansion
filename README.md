@@ -284,8 +284,8 @@ The LED on PB1 serves two purposes:
 
 ## Testing
 
-`test_registers.py` is a MicroPython / Raspberry Pi dual-platform test tool
-that verifies all registers over I2C.
+`test_registers.py` is a test tool for a Raspberry Pi, a Pi Pico (MicroPython) or a
+Tildagon badge that verifies all registers over I2C.
 
 **Raspberry Pi (Linux):**
 ```bash
@@ -300,8 +300,17 @@ python3 test_registers.py
 mpremote run test_registers.py
 ```
 
-The tool provides an interactive menu for running automated register tests and
-live control of patterns, palettes, colours, and individual LEDs.
+**Tildagon badge** (Space Unicorn in any hexpansion port):
+```bash
+mpremote run test_registers.py
+```
+On a badge the tool finds the Space Unicorn by scanning ports 1–6 (or set
+`BADGE_PORT`), runs every test and a register dump without the menu, then puts
+back the settings it found and saves them, since the save test overwrites the
+ATtiny's EEPROM. Firmware 2.1: 129 tests pass.
+
+On a Pi or a Pico the tool provides an interactive menu for running automated
+register tests and live control of patterns, palettes, colours, and individual LEDs.
 
 ---
 

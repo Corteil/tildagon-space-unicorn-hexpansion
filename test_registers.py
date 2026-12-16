@@ -24,6 +24,11 @@ import time
 try:
     from machine import I2C as _MachineI2C, Pin as _Pin
     _PLATFORM = 'micropython'
+    try:
+        import tildagonos as _tildagonos   # noqa: F401  Tildagon badge firmware
+        _PLATFORM = 'tildagon'
+    except ImportError:
+        pass
 except ImportError:
     _PLATFORM = 'linux'
 
@@ -37,6 +42,12 @@ MP_I2C_FREQ = 100_000 # 100 kHz
 
 # Linux (Raspberry Pi) — /dev/i2c-<LINUX_I2C_BUS>
 LINUX_I2C_BUS = 1     # i2c-1 = GPIO 2/3 on all Pi models
+
+# Tildagon badge — the Space Unicorn in a hexpansion port. 0 = scan ports 1-6.
+# On a badge the tool runs every test and a register dump without the menu
+# (mpremote run can't answer input()), then puts back the settings it found.
+#   mpremote run test_registers.py
+BADGE_PORT = 0
 
 # Shared
 ADDR = 0x40
@@ -79,6 +90,28 @@ class _MicroPythonAdapter:
         return list(self._bus.readfrom_mem(ADDR, reg, n))
 
 
+class _TildagonAdapter(_MicroPythonAdapter):
+    """The badge's own I2C bus for a hexpansion port (I2C(port))."""
+
+    def __init__(self):
+        ports = [BADGE_PORT] if BADGE_PORT else range(1, 7)
+        self._bus = None
+        for port in ports:
+            try:
+                bus = _MachineI2C(port)
+                if ADDR in bus.scan():
+                    self._bus = bus
+                    self.port = port
+                    break
+            except Exception:
+                pass
+        if self._bus is None:
+            raise OSError("no Space Unicorn (0x{:02X}) on hexpansion ports {}".format(
+                ADDR, list(ports)))
+        self.description = "Tildagon badge, hexpansion port {} (I2C({}))".format(
+            self.port, self.port)
+
+
 class _LinuxAdapter:
     def __init__(self):
         try:
@@ -116,7 +149,9 @@ _adapter = None
 
 def _init():
     global _adapter
-    if _PLATFORM == 'micropython':
+    if _PLATFORM == 'tildagon':
+        _adapter = _TildagonAdapter()
+    elif _PLATFORM == 'micropython':
         _adapter = _MicroPythonAdapter()
     else:
         _adapter = _LinuxAdapter()
@@ -636,6 +671,40 @@ MENU = """
    q  Quit
 """
 
+# Registers the save test overwrites in the ATtiny's EEPROM (config 0x01-0x0A,
+# colours 0x10-0x15, palette 0x20-0x4F), put back after a badge run.
+def _snapshot():
+    return (rd_block(0x00, 0x0B), rd_block(0x10, 6), rd_block(PAL_BASE, PAL_ENTRIES * 3))
+
+def _restore(snap):
+    ctrl, colours, palette = snap
+    device_reset()
+    wr_block(0x01, ctrl[1:0x0B])
+    wr_block(0x10, colours)
+    wr_block(PAL_BASE, palette)
+    wr(REG_CTRL, ctrl[0] & (CTRL_GLB | CTRL_PAT_EN | CTRL_IDX_EN))
+    sleep_ms(10)
+    wr(REG_CTRL, rd(REG_CTRL) | CTRL_SAVE)
+    sleep_ms(5)
+    wait_ctrl_clear(CTRL_SAVE)
+
+def badge_main():
+    print("\nSpace Unicorn I2C Register Test Tool")
+    print("Platform: Tildagon badge (no menu: all tests, then a dump)")
+    _init()
+    print(_adapter.description)
+    snap = _snapshot()
+    n = snap[0][REG_N_LEDS_LO] | (snap[0][REG_N_LEDS_HI] << 8)
+    print("Settings found: pattern {}, {} LEDs (put back and saved afterwards)".format(
+        PATTERNS.get(snap[0][REG_PATTERN], "?"), n))
+    try:
+        test_all()
+        dump_registers()
+    finally:
+        _restore(snap)
+        print("\nSettings put back and saved: pattern {}, {} LEDs".format(
+            PATTERNS.get(rd(REG_PATTERN), "?"), rd(REG_N_LEDS_LO) | (rd(REG_N_LEDS_HI) << 8)))
+
 def main():
     print("\nSpace Unicorn I2C Register Test Tool")
     print("Platform: " + _PLATFORM)
@@ -683,4 +752,7 @@ def main():
 
     print("Bye.")
 
-main()
+if _PLATFORM == 'tildagon':
+    badge_main()
+else:
+    main()
