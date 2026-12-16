@@ -180,9 +180,12 @@ REG_NAMES = {
     REG_SEC_B: "SEC_B", REG_FW_MAJOR: "FW_MAJOR", REG_FW_MINOR: "FW_MINOR",
 }
 
-# Expected values after do_reset() — init_color={0x00,0xFF,0x00} => pure red on WS2812
+# Expected values after CTRL_RST — init_color={0x00,0xFF,0x00} => pure red on WS2812.
+# The firmware runs do_reset() and then apply_fallback(), so it comes back running
+# the fallback pattern: CTRL = PAT_EN and PATTERN = FALLBACK (7, Rainbow), not
+# do_reset()'s own CTRL 0x00 / PATTERN 0x01 (SOLID).
 RESET_DEFAULTS = {
-    REG_CTRL: 0x00, REG_PATTERN: 0x01, REG_SPEED: 0x0A, REG_FALLBACK: 0x07,
+    REG_CTRL: 0x04, REG_PATTERN: 0x07, REG_SPEED: 0x0A, REG_FALLBACK: 0x07,
     REG_N_LEDS_LO: 0x40, REG_N_LEDS_HI: 0x00, REG_N_COLS: 0x08,
     REG_IDLE_TO: 0x00, REG_PARAM1: 0x01, REG_PARAM2: 0x05, REG_PAL_SEL: 0x00,
     REG_GLB_G: 0x00, REG_GLB_R: 0xFF, REG_GLB_B: 0x00,
@@ -207,9 +210,22 @@ def rd(reg):            return _adapter.read_reg(reg)
 def wr_block(reg, d):   _adapter.write_block(reg, d)
 def rd_block(reg, n):   return _adapter.read_block(reg, n)
 
+def wait_ctrl_clear(bit, timeout_ms=1000):
+    """Poll CTRL until `bit` clears; returns the ms it took, or None on timeout.
+    A save writes up to 64 EEPROM bytes at ~3.4 ms each (213 ms measured when
+    every byte changed), and the firmware handles nothing else meanwhile."""
+    waited = 0
+    while rd(REG_CTRL) & bit:
+        if waited >= timeout_ms:
+            return None
+        sleep_ms(5)
+        waited += 5
+    return waited
+
 def device_reset():
     wr(REG_CTRL, CTRL_RST)
-    sleep_ms(50)
+    sleep_ms(5)
+    wait_ctrl_clear(CTRL_RST)
 
 # ── Test framework ────────────────────────────────────────────────────────────
 
@@ -351,7 +367,10 @@ def test_ctrl_bits():
 def test_save_autoclear():
     print("\n--- CTRL_SAVE Auto-clear ---")
     wr(REG_CTRL, CTRL_SAVE)
-    sleep_ms(20)   # allow the ATtiny85 main loop to process the write and EEPROM save
+    sleep_ms(5)
+    ms = wait_ctrl_clear(CTRL_SAVE)   # the EEPROM save can take ~200 ms
+    if ms is not None:
+        print("  SAVE cleared after ~{} ms".format(ms))
     _check("SAVE auto-cleared", rd(REG_CTRL) & CTRL_SAVE, 0x00)
 
 def test_pattern_select():
