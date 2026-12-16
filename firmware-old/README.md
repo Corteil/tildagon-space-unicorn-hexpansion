@@ -7,6 +7,7 @@ firmware can be put back exactly as it was.
 |------|---------|--------|------|
 | `space-unicorn-fw-v2.0-8513b90.hex` | 2.0 (no version marker) | commit `8513b90` (v2 fixes: random Retro Blink/Twinkle, index-0 blank) | 2026-12-16, Atmel-ICE over ISP |
 | `space-unicorn-fw-v2.1-4af30da.hex` | 2.1 (version marker) | commit `4af30da`, built with avr-gcc 14 on the Pi | 2026-12-16, Atmel-ICE over ISP, before flashing 2.2 |
+| `space-unicorn-fw-v2.2-bd049ce.hex` | 2.2 (LED_TYPE) | commit `bd049ce`, built with avr-gcc 14 on the Pi | 2026-12-16, Atmel-ICE over ISP, before flashing 3.0 |
 
 The 2.0 image is 3,418 bytes of code (Intel HEX, whole 8 KB flash read).
 Fuses on that chip: LFUSE `0xE2`, HFUSE `0xDF`, EFUSE `0xFF`, lock `0xFF`.

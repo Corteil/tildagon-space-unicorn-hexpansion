@@ -1,5 +1,5 @@
 /*
- * NeoPixel I2C Slave — Space Unicorn firmware v2.2 (buffer-free streaming)
+ * NeoPixel I2C Slave — Space Unicorn firmware v3.0 (buffer-free streaming + frame buffer)
  *
  * Pin map (ATtiny85):
  *   PB0 (pin 5) : I2C SDA
@@ -22,6 +22,10 @@
  *     needing the control app.
  *   - If no I2C write is seen for REG_IDLE_TO seconds, the firmware reverts to
  *     the REG_FALLBACK pattern.
+ *   - Frame buffer (3.0): with CTRL_FB_EN the strip shows FB_SIZE bytes of
+ *     pixels (RGB888/565/444, fb.h) written through the FB_DATA port. It
+ *     overlays the palette, index buffer and pattern scratch; a frame is sent
+ *     only when CTRL_SHOW is written, so it can arrive in several writes.
  *   - REG_LED_TYPE (colour order, RGBW) describes the strip, not the show: it
  *     is stored in EEPROM as soon as it is written, is loaded at power-on even
  *     with no saved configuration, and CTRL_RST leaves it alone.
@@ -37,11 +41,12 @@
 #include <i2c/i2c_machine.h>
 #include "patterns.h"
 #include "led_type.h"
+#include "fb.h"
 
 /* Firmware version, readable over I2C at REG_FW_MAJOR / REG_FW_MINOR.
  * Firmware older than 2.1 has no marker: both registers read 0x00. */
-#define FW_MAJOR      2
-#define FW_MINOR      2
+#define FW_MAJOR      3
+#define FW_MINOR      0
 #define REG_FW_MAJOR  i2c_reg[0x0E]
 #define REG_FW_MINOR  i2c_reg[0x0F]
 #define STR_(x)       #x
@@ -67,12 +72,38 @@ static const uint8_t default_palette[PAL_ENTRIES][3] PROGMEM = {
     {  64,  64,  64 }, { 128, 128, 128 }, { 192, 192, 192 }, { 200, 255, 100 },
 };
 
-volatile uint8_t i2c_reg[I2C_N_REG];
+/* The registers, then the rest of the frame buffer and the pattern scratch */
+volatile uint8_t i2c_reg[I2C_N_REG + FB_EXTRA];
 
 static struct pat_state pat;
 static uint8_t  last_pal_sel;
 static uint8_t  last_pattern;
 static uint8_t  dirty;              /* a fresh frame needs streaming */
+static uint8_t  fb_on;              /* the frame buffer was showing */
+
+/* ------------------------------------------------------------------ */
+/* Stack watch: RAM above the variables is painted at start; the lowest */
+/* untouched part is how close the stack came (REG_STACK_FREE)          */
+/* ------------------------------------------------------------------ */
+
+#define STACK_PAINT 0xC5
+extern uint8_t __heap_start;
+
+static void stack_paint(void)
+{
+    uint8_t *p = &__heap_start;
+    while (p < (uint8_t *)SP - 8)
+        *p++ = STACK_PAINT;
+}
+
+static uint8_t stack_free(void)
+{
+    const uint8_t *p = &__heap_start;
+    uint8_t n = 0;
+    while (*p++ == STACK_PAINT && n < 255)
+        n++;
+    return n;
+}
 
 /* Set by Timer0 at ~30 Hz; drives animation timing and the inactivity counter */
 static volatile uint8_t  tick_flag;
@@ -224,6 +255,7 @@ static void do_reset(void)
 
 static void apply_fallback(void)
 {
+    fb_on = 0;
     REG_PATTERN  = REG_FALLBACK;
     REG_CTRL     = CTRL_PAT_EN;
     last_pattern = REG_PATTERN;
@@ -248,10 +280,17 @@ static void stream_frame(void)
     uint8_t  sreg;
     uint8_t  wire[4], nw;
     struct led_map map;
+    uint8_t  fb  = REG_CTRL & CTRL_FB_EN;
+    uint8_t  fmt = REG_FB_FMT < FB_N_FMTS ? REG_FB_FMT : FB_RGB888;
+    const volatile uint8_t *fp = &i2c_reg[FB_BASE];
 
     led_map_make(REG_LED_TYPE, &map);
 
-    if (REG_CTRL & CTRL_IDX_EN) {
+    if (fb) {
+        uint16_t cap = fb_capacity(fmt, FB_SIZE);
+        if (n > cap)
+            n = cap;
+    } else if (REG_CTRL & CTRL_IDX_EN) {
         /* Index mode is bounded by the size of the packed index buffer */
         if (n > (uint16_t)(IDX_BYTES * 2))
             n = IDX_BYTES * 2;
@@ -267,7 +306,9 @@ static void stream_frame(void)
 
     for (i = 0; i < n; i++) {
         struct cRGB px;
-        if (REG_CTRL & CTRL_IDX_EN) {
+        if (fb) {
+            fb_next(fmt, &fp, i, (uint8_t *)&px);
+        } else if (REG_CTRL & CTRL_IDX_EN) {
             uint8_t byte = i2c_reg[IDX_BASE + (i >> 1)];
             uint8_t idx  = (i & 1) ? (byte >> 4) : (byte & 0x0F);
             if (idx == 0) {
@@ -295,10 +336,15 @@ static void stream_frame(void)
 /* Main                                                                 */
 /* ------------------------------------------------------------------ */
 
+/* The read-only registers: put back after every write */
 static inline void set_fw_version(void)
 {
-    REG_FW_MAJOR = FW_MAJOR;
-    REG_FW_MINOR = FW_MINOR;
+    REG_FW_MAJOR   = FW_MAJOR;
+    REG_FW_MINOR   = FW_MINOR;
+    REG_CAPS       = CAPS_LED_TYPE | CAPS_FB;
+    REG_FB_SIZE_LO = (uint8_t)FB_SIZE;
+    REG_FB_SIZE_HI = (uint8_t)(FB_SIZE >> 8);
+    REG_STACK_FREE = stack_free();
 }
 
 /* One read of fw_id, so --gc-sections keeps the text in flash */
@@ -309,6 +355,7 @@ static void keep_fw_id(void)
 
 int main(void)
 {
+    stack_paint();
     DDRB  = (1 << PIN_NEOPIXEL) | (1 << PIN_HB_LED);
     PORTB = (1 << PIN_BUTTON);
 
@@ -350,10 +397,20 @@ int main(void)
                 }
                 if (REG_PATTERN != last_pattern) {
                     last_pattern = REG_PATTERN;
-                    pat_init(&pat);
+                    if (!(REG_CTRL & CTRL_FB_EN))
+                        pat_init(&pat);     /* else when FB mode ends */
                 }
+                /* FB mode: a frame may come in several writes, so send it
+                 * only when asked (CTRL_SHOW, cleared here) */
+                if (!(REG_CTRL & CTRL_FB_EN) || (REG_CTRL & CTRL_SHOW))
+                    dirty = 1;
+                REG_CTRL &= ~CTRL_SHOW;
             }
-            dirty = 1;
+            if (fb_on && !(REG_CTRL & CTRL_FB_EN)) {
+                pat_init(&pat);             /* the frame buffer covered its scratch */
+                dirty = 1;
+            }
+            fb_on = REG_CTRL & CTRL_FB_EN;
         }
 
         /* User button: cycle to the next pattern */
@@ -363,6 +420,7 @@ int main(void)
             if (next > PAT_MAX) next = PAT_SOLID;
             REG_PATTERN  = next;
             REG_CTRL     = CTRL_PAT_EN;
+            fb_on        = 0;
             last_pattern = next;
             pat_init(&pat);
             idle_ticks = 0;
@@ -382,7 +440,7 @@ int main(void)
         /* Advance the animation at ~30 Hz, subdivided by REG_SPEED */
         if (tick_flag) {
             tick_flag = 0;
-            if (REG_CTRL & CTRL_PAT_EN) {
+            if ((REG_CTRL & (CTRL_PAT_EN | CTRL_FB_EN)) == CTRL_PAT_EN) {
                 if (pat_tick(&pat, active_n_leds()) && pat_is_animated(REG_PATTERN))
                     dirty = 1;
             }

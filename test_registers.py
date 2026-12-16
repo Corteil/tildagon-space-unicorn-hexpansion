@@ -170,10 +170,21 @@ REG_PARAM1     = 0x08
 REG_PARAM2     = 0x09
 REG_PAL_SEL    = 0x0A
 REG_LED_TYPE   = 0x0B   # colour order (bits 0-2) + RGBW (bit 3), 2.2+
+REG_CAPS       = 0x0D   # read-only, 3.0+: bit0 LED_TYPE, bit1 frame buffer
+REG_FB_FMT     = 0x16   # 3.0+: 0 RGB888, 1 RGB565, 2 RGB444
+REG_FB_PTR_LO  = 0x17
+REG_FB_PTR_HI  = 0x18
+REG_FB_DATA    = 0x19   # data port: fb[ptr++], the address doesn't move
+REG_FB_SIZE_LO = 0x1A   # read-only
+REG_FB_SIZE_HI = 0x1B
+REG_STACK_FREE = 0x1C   # read-only: least free stack the firmware has seen
+FB_SIZE        = 352
+CTRL_FB_EN     = 0x20
+CTRL_SHOW      = 0x40
 REG_FW_MAJOR   = 0x0E   # read-only firmware version (2.1+; older reads 0)
 REG_FW_MINOR   = 0x0F
 
-FW_EXPECTED    = (2, 2)
+FW_EXPECTED    = (3, 0)
 
 REG_GLB_G      = 0x10
 REG_GLB_R      = 0x11
@@ -365,6 +376,54 @@ def test_led_type():
         sleep_ms(10)
     _check("LED_TYPE put back", rd(REG_LED_TYPE), keep)
 
+def test_frame_buffer():
+    print("\n--- Frame Buffer (3.0) ---")
+    if fw_version() < (3, 0):
+        print("  skipped: firmware older than 3.0")
+        return
+    _check("CAPS", rd(REG_CAPS), 0x03)
+    size = rd(REG_FB_SIZE_LO) | (rd(REG_FB_SIZE_HI) << 8)
+    _check("FB_SIZE", size, FB_SIZE)
+    wr(REG_CAPS, 0)
+    wr_block(REG_FB_SIZE_LO, bytes([1, 2]))
+    sleep_ms(10)
+    _check("CAPS read-only", rd(REG_CAPS), 0x03)
+    _check("FB_SIZE read-only", rd(REG_FB_SIZE_LO) | (rd(REG_FB_SIZE_HI) << 8), FB_SIZE)
+    # One write: format, pointer 0, then pixels through the port
+    data = bytes((i * 37 + 11) & 0xFF for i in range(FB_SIZE))
+    for start in range(0, FB_SIZE, 29):          # 32-byte transfers (smbus limit)
+        chunk = data[start:start + 29]
+        wr_block(REG_FB_FMT if start == 0 else REG_FB_PTR_LO,
+                 (bytes([0]) if start == 0 else b"") + bytes([start & 0xFF, start >> 8]) + chunk)
+        sleep_ms(5)
+    ptr = rd(REG_FB_PTR_LO) | (rd(REG_FB_PTR_HI) << 8)
+    _check("FB pointer after the whole buffer", ptr, FB_SIZE)
+    _check("FB_FMT", rd(REG_FB_FMT), 0)
+    wr_block(REG_FB_PTR_LO, bytes([0, 0]))
+    back = b"".join(bytes(rd_block(REG_FB_DATA, min(32, FB_SIZE - k))) for k in range(0, FB_SIZE, 32))
+    _check("FB read back through the port", back == data, True)
+    _check("FB overlays the palette (0x20)", rd(0x20), data[0])
+    # Past the end: dropped, pointer still moves
+    wr_block(REG_FB_PTR_LO, bytes([FB_SIZE & 0xFF, FB_SIZE >> 8, 0xEE, 0xEE]))
+    sleep_ms(5)
+    _check("FB pointer past the end", rd(REG_FB_PTR_LO) | (rd(REG_FB_PTR_HI) << 8), FB_SIZE + 2)
+    wr_block(REG_FB_PTR_LO, bytes([(FB_SIZE - 1) & 0xFF, (FB_SIZE - 1) >> 8]))
+    _check("FB last byte kept", rd(REG_FB_DATA), data[-1])
+    # Show it in each format: SHOW is cleared, FB_EN stays
+    for fmt in (0, 1, 2):
+        wr(REG_FB_FMT, fmt)
+        wr(REG_CTRL, CTRL_FB_EN | CTRL_SHOW)
+        sleep_ms(30)
+        _check("SHOW cleared, FB_EN kept (format {})".format(fmt), rd(REG_CTRL), CTRL_FB_EN)
+    # Leaving FB mode: patterns run again
+    wr(REG_PATTERN, 9)                 # Retro Blink, its map was under the buffer
+    wr(REG_CTRL, CTRL_PAT_EN)
+    sleep_ms(200)
+    _check("pattern after FB", rd(REG_CTRL) & (CTRL_PAT_EN | CTRL_FB_EN), CTRL_PAT_EN)
+    free = rd(REG_STACK_FREE)
+    print("  Stack: {} bytes never used".format(free))
+    _check("stack has room (>= 16 B never used)", free >= 16, True)
+
 def test_reset():
     print("\n--- Reset Test ---")
     device_reset()
@@ -490,6 +549,7 @@ def test_all():
     test_speed_boundary()
     test_palette_load()
     test_save_autoclear()
+    test_frame_buffer()
     test_reset()   # leave device in a clean state
     print("\n" + "=" * 42)
     print(" PASSED: {}   FAILED: {}".format(_pass, _fail))

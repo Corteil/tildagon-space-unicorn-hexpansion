@@ -114,8 +114,13 @@ always build from source so the hex matches the current code.
 
 | Section | Used    | Available |
 |---------|---------|-----------|
-| Flash   | 3708 B  | 8192 B    |
-| RAM     | 390 B   | 512 B     |
+| Flash   | 4168 B  | 8192 B    |
+| RAM     | 416 B   | 512 B     |
+
+Firmware 3.0. The RAM figure includes the 384-byte register file and frame
+buffer; the 96 bytes left are the stack. The deepest call chain is about 57
+bytes, and `STACK_FREE` (0x1C) reports what the chip has really left (39 bytes
+never touched on the dev board).
 
 ---
 
@@ -136,10 +141,16 @@ Read transaction:
 The register address auto-increments after each byte, so multi-byte reads and
 writes are supported in a single transaction.
 
-**LED values are updated only after a STOP condition is received.** There is
-no per-LED frame buffer — each pixel is computed on the fly as the WS2812
-stream is clocked out, so LED count is limited by power and frame rate, not
-by RAM.
+**LED values are updated only after a STOP condition is received.** Patterns
+and the index buffer have no per-LED frame buffer — each pixel is computed on
+the fly as the WS2812 stream is clocked out, so LED count is limited by power
+and frame rate, not by RAM. From firmware 3.0 there is also an optional
+full-colour frame buffer (see below), which shows only when `CTRL_SHOW` is
+written.
+
+`FB_DATA` (0x19) is a **data port**: bytes written to it go to the frame buffer
+and the register address stays at 0x19, so a whole frame can follow one
+register byte.
 
 ---
 
@@ -159,14 +170,20 @@ by RAM.
 | 0x09        | **PARAM2**     | Pattern-specific parameter                      | 0x05  |
 | 0x0A        | **PAL_SEL**    | Palette selector (0=user, 1–7=predefined)       | 0x00  |
 | 0x0B        | **LED_TYPE**   | Colour order + RGBW (2.2+, see below; kept by RST, stored at once) | 0x00 (GRB) |
-| 0x0E        | **FW_MAJOR**   | Firmware version, major (read-only)             | 0x02  |
-| 0x0F        | **FW_MINOR**   | Firmware version, minor (read-only)             | 0x02  |
+| 0x0D        | **CAPS**       | What the firmware does (read-only, 3.0+): bit 0 LED_TYPE, bit 1 frame buffer | 0x03 |
+| 0x0E        | **FW_MAJOR**   | Firmware version, major (read-only)             | 0x03  |
+| 0x0F        | **FW_MINOR**   | Firmware version, minor (read-only)             | 0x00  |
 | 0x10        | **GLB_G**      | Primary colour — green                          | 0x00  |
 | 0x11        | **GLB_R**      | Primary colour — red                            | 0xFF  |
 | 0x12        | **GLB_B**      | Primary colour — blue                           | 0x00  |
 | 0x13        | **SEC_G**      | Secondary colour — green                        | 0x00  |
 | 0x14        | **SEC_R**      | Secondary colour — red                          | 0x00  |
 | 0x15        | **SEC_B**      | Secondary colour — blue                         | 0x00  |
+| 0x16        | **FB_FMT**     | Frame buffer format: 0 RGB888, 1 RGB565, 2 RGB444 (3.0+) | 0x00 |
+| 0x17–0x18   | **FB_PTR**     | Frame buffer byte pointer, low byte first (3.0+) | 0x0000 |
+| 0x19        | **FB_DATA**    | Data port: reads and writes `fb[ptr++]`, address doesn't move (3.0+) | — |
+| 0x1A–0x1B   | **FB_SIZE**    | Frame buffer bytes, read-only (3.0+)            | 352   |
+| 0x1C        | **STACK_FREE** | Least free stack seen, bytes, read-only (3.0+)  | —     |
 | 0x20–0x4F   | **PALETTE[0–15]** | 16-entry user colour palette, 3 bytes (G,R,B) each | 0x00 |
 | 0x50–0xFF   | **INDEX[0–351]**  | Packed 4-bit palette-index buffer for matrix mode (see below) | 0x00 |
 
@@ -210,13 +227,53 @@ give the order.
 
 ---
 
+## Frame Buffer (firmware 3.0+)
+
+Full colour, pixel by pixel. The buffer is `FB_SIZE` (352) bytes: it starts at
+the palette (0x20), runs through the index buffer and on past the register
+file into RAM that the Retro Blink and Twinkle patterns use as scratch. So
+**while it shows, the palette and index buffer hold pixels**: write them back
+after leaving it. The pattern scratch is cleared when the frame buffer stops.
+
+| Format (`FB_FMT`) | Bytes | Layout | Up to |
+|-------------------|-------|--------|-------|
+| 0 **RGB888** | 3 a pixel | R, G, B | 117 LEDs |
+| 1 **RGB565** | 2 a pixel | `RRRRRGGG GGGBBBBB`, high byte first | 176 LEDs |
+| 2 **RGB444** | 3 for two | `R0G0 B0R1 G1B1`, high nibble first | 234 LEDs |
+
+Short channels are stretched to 8 bits by repeating their top bits (full on is
+255 in every format). `LED_TYPE` still applies on the way out, so RGBW and
+other orders work too. The unpacking is in [`fb.h`](fb.h); `tests/test_fb.c`
+checks it on a PC.
+
+**Sending a frame:**
+
+1. One write from `FB_FMT` (0x16): the format, pointer low, pointer high, then
+   pixel bytes. The byte after the pointer lands on the data port, so the rest
+   of the write goes into the buffer.
+2. For a longer frame, more writes from `FB_PTR` (0x17): pointer, then pixels.
+   Keep each write to about 200 bytes (14 ms on the badge's shared bus).
+3. Write `CTRL = FB_EN | SHOW` (0x60). The strip is sent once, `SHOW` clears
+   itself and `FB_EN` stays. Without `SHOW`, writes in FB mode don't touch the
+   strip, so a frame never shows half-finished.
+
+Writes past the end of the buffer are dropped (the pointer still counts).
+Reading `FB_DATA` returns `fb[ptr++]`, 0 past the end.
+
+On the badge (133 kHz I2C, whole `write()` in MicroPython, rainbow frames):
+8 LEDs 3.1 ms, 64 LEDs 15.5 ms, 117 LEDs 27.9 ms (RGB888), 176 LEDs 36.2 ms
+(RGB565), 234 LEDs 33.6 ms (RGB444). The 16-colour index path takes 4.7, 19.1,
+32.2, 52.8 and 72.3 ms for the same frames.
+
+---
+
 ## Firmware Version (0x0E, 0x0F)
 
-From firmware 2.1, `FW_MAJOR` and `FW_MINOR` hold the firmware version (2.2 adds `LED_TYPE`). They
+From firmware 2.1, `FW_MAJOR` and `FW_MINOR` hold the firmware version (2.2 adds `LED_TYPE`; 3.0 adds the frame buffer and `CAPS`). They
 are read-only: the firmware puts the values back after every I2C write.
 Firmware 2.0 and older has no marker, so both read `0x00`.
 
-The flash also holds the text `SpaceUnicorn fw 2.2`, so an ISP read of a chip
+The flash also holds the text `SpaceUnicorn fw 3.0`, so an ISP read of a chip
 shows its version. Images of older firmware read from real chips are in
 [`firmware-old/`](firmware-old/).
 
@@ -231,7 +288,9 @@ shows its version. Images of older firmware read from real chips are in
 | 2   | **PAT_EN** | Write 1 to enable the pattern animation engine. |
 | 3   | **IDX_EN** | Write 1 to stream LED colours from the packed index buffer (0x50–0xFF) instead of a pattern. |
 | 4   | **SAVE**   | Write 1 to persist the current configuration to EEPROM. Auto-clears once saved. |
-| 7–5 | —          | Reserved, read as 0. |
+| 5   | **FB_EN**  | Show the frame buffer (3.0+). Takes priority over IDX_EN and patterns. |
+| 6   | **SHOW**   | With FB_EN: send the frame now. Auto-clears. (3.0+) |
+| 7   | —          | Reserved, read as 0. |
 
 ---
 
@@ -340,7 +399,16 @@ mpremote run test_registers.py
 On a badge the tool finds the Space Unicorn by scanning ports 1–6 (or set
 `BADGE_PORT`), runs every test and a register dump without the menu, then puts
 back the settings it found and saves them, since the save test overwrites the
-ATtiny's EEPROM. `LED_TYPE` is tested too (on 2.2+) and put back as it was.
+ATtiny's EEPROM. `LED_TYPE` is tested too (on 2.2+) and put back as it was, and
+the frame buffer on 3.0+ (data port, read back, formats, SHOW, stack room).
+Firmware 3.0: 164 tests pass.
+
+The pixel formats and colour orders also have PC tests:
+
+```bash
+gcc -I. -Wall -o /tmp/test_fb tests/test_fb.c && /tmp/test_fb
+gcc -I. -Wall -o /tmp/test_led_type tests/test_led_type.c && /tmp/test_led_type
+```
 
 On a Pi or a Pico the tool provides an interactive menu for running automated
 register tests and live control of patterns, palettes, colours, and individual LEDs.
