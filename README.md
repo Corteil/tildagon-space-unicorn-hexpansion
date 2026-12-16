@@ -158,8 +158,9 @@ by RAM.
 | 0x08        | **PARAM1**     | Pattern-specific parameter                      | 0x01  |
 | 0x09        | **PARAM2**     | Pattern-specific parameter                      | 0x05  |
 | 0x0A        | **PAL_SEL**    | Palette selector (0=user, 1–7=predefined)       | 0x00  |
+| 0x0B        | **LED_TYPE**   | Colour order + RGBW (2.2+, see below; kept by RST, stored at once) | 0x00 (GRB) |
 | 0x0E        | **FW_MAJOR**   | Firmware version, major (read-only)             | 0x02  |
-| 0x0F        | **FW_MINOR**   | Firmware version, minor (read-only)             | 0x01  |
+| 0x0F        | **FW_MINOR**   | Firmware version, minor (read-only)             | 0x02  |
 | 0x10        | **GLB_G**      | Primary colour — green                          | 0x00  |
 | 0x11        | **GLB_R**      | Primary colour — red                            | 0xFF  |
 | 0x12        | **GLB_B**      | Primary colour — blue                           | 0x00  |
@@ -173,17 +174,49 @@ by RAM.
 value of 0 is treated as 64. `PATTERN`, `SPEED`, `PARAM1`/`PARAM2` and colours
 are unchanged in meaning from earlier firmware, but have moved address.
 
-> WS2812 byte order on the wire is **G, R, B**.
+> Colour registers are G, R, B, the WS2812's own order. From firmware 2.2 the bytes
+> on the wire follow `LED_TYPE`, so other strips work without changing anything else.
+
+---
+
+## LED Type (0x0B, firmware 2.2+)
+
+Which colour order the strip reads, and whether it has a white channel:
+
+| Bits | Meaning |
+|------|---------|
+| 0–2  | Colour order along the wire: **0 = GRB** (WS2812, default), 1 = RGB, 2 = BRG, 3 = RBG, 4 = GBR, 5 = BGR |
+| 3    | **RGBW**: four bytes per LED (e.g. SK6812 RGBW), white last. The white part of a colour, min(R, G, B), moves to the W channel. |
+| 4–7  | Must be 0 |
+
+A value the firmware doesn't know (order 6 or 7, or bits 4–7 set) is made safe
+(GRB, keeping the RGBW bit if the order was bad). `LED_TYPE` describes the strip,
+not the show, so it is stored in the ATtiny's EEPROM (byte 65) as soon as it is
+written, loaded at power-on even with no saved configuration, and left alone by
+`RST`. Every pattern, palette, Direct mode and the boot fallback use it.
+
+The mapping lives in [`led_type.h`](led_type.h). `tests/test_led_type.c` checks it
+on a PC: one colour at full for each order lands on the byte its letter is on
+(the same check as the X-mass lights' colour order test), mixed colours, RGBW and
+bad values:
+
+```bash
+gcc -I. -Wall -o /tmp/test_led_type tests/test_led_type.c && /tmp/test_led_type
+```
+
+To find a strip's order, the app's **LED Type** tile has **Set colours**: the
+strip lights one wire byte at a time and asks which colour is seen; two answers
+give the order.
 
 ---
 
 ## Firmware Version (0x0E, 0x0F)
 
-From firmware 2.1, `FW_MAJOR` and `FW_MINOR` hold the firmware version. They
+From firmware 2.1, `FW_MAJOR` and `FW_MINOR` hold the firmware version (2.2 adds `LED_TYPE`). They
 are read-only: the firmware puts the values back after every I2C write.
 Firmware 2.0 and older has no marker, so both read `0x00`.
 
-The flash also holds the text `SpaceUnicorn fw 2.1`, so an ISP read of a chip
+The flash also holds the text `SpaceUnicorn fw 2.2`, so an ISP read of a chip
 shows its version. Images of older firmware read from real chips are in
 [`firmware-old/`](firmware-old/).
 
@@ -307,7 +340,7 @@ mpremote run test_registers.py
 On a badge the tool finds the Space Unicorn by scanning ports 1–6 (or set
 `BADGE_PORT`), runs every test and a register dump without the menu, then puts
 back the settings it found and saves them, since the save test overwrites the
-ATtiny's EEPROM. Firmware 2.1: 129 tests pass.
+ATtiny's EEPROM. `LED_TYPE` is tested too (on 2.2+) and put back as it was.
 
 On a Pi or a Pico the tool provides an interactive menu for running automated
 register tests and live control of patterns, palettes, colours, and individual LEDs.

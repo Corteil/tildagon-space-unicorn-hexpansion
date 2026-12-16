@@ -169,10 +169,11 @@ REG_IDLE_TO    = 0x07
 REG_PARAM1     = 0x08
 REG_PARAM2     = 0x09
 REG_PAL_SEL    = 0x0A
+REG_LED_TYPE   = 0x0B   # colour order (bits 0-2) + RGBW (bit 3), 2.2+
 REG_FW_MAJOR   = 0x0E   # read-only firmware version (2.1+; older reads 0)
 REG_FW_MINOR   = 0x0F
 
-FW_EXPECTED    = (2, 1)
+FW_EXPECTED    = (2, 2)
 
 REG_GLB_G      = 0x10
 REG_GLB_R      = 0x11
@@ -210,7 +211,7 @@ REG_NAMES = {
     REG_FALLBACK: "FALLBACK", REG_N_LEDS_LO: "N_LEDS_LO",
     REG_N_LEDS_HI: "N_LEDS_HI", REG_N_COLS: "N_COLS",
     REG_IDLE_TO: "IDLE_TO", REG_PARAM1: "PARAM1", REG_PARAM2: "PARAM2",
-    REG_PAL_SEL: "PAL_SEL", REG_GLB_G: "GLB_G", REG_GLB_R: "GLB_R",
+    REG_PAL_SEL: "PAL_SEL", REG_LED_TYPE: "LED_TYPE", REG_GLB_G: "GLB_G", REG_GLB_R: "GLB_R",
     REG_GLB_B: "GLB_B", REG_SEC_G: "SEC_G", REG_SEC_R: "SEC_R",
     REG_SEC_B: "SEC_B", REG_FW_MAJOR: "FW_MAJOR", REG_FW_MINOR: "FW_MINOR",
 }
@@ -328,6 +329,42 @@ def test_fw_version():
     _check("FW_MAJOR after write (read-only)", rd(REG_FW_MAJOR), major)
     _check("FW_MINOR after write (read-only)", rd(REG_FW_MINOR), minor)
 
+LED_ORDERS = ("GRB", "RGB", "BRG", "RBG", "GBR", "BGR")   # REG_LED_TYPE bits 0-2
+LED_RGBW   = 0x08
+
+def led_type_name(t):
+    return LED_ORDERS[t & 7] + ("W" if t & LED_RGBW else "") if (t & 7) < 6 else "?"
+
+def test_led_type():
+    print("\n--- LED Type (colour order, RGBW) ---")
+    if fw_version() < (2, 2):
+        print("  skipped: firmware older than 2.2")
+        return
+    keep = rd(REG_LED_TYPE)
+    print("  Strip set to {}".format(led_type_name(keep)))
+    try:
+        for t in list(range(6)) + [LED_RGBW | o for o in range(6)]:
+            wr(REG_LED_TYPE, t)
+            sleep_ms(10)            # the firmware stores it in EEPROM straight away
+            _check("LED_TYPE " + led_type_name(t), rd(REG_LED_TYPE), t)
+        for bad, want, why in ((6, 0, "order 6"), (7, 0, "order 7"), (LED_RGBW | 6, LED_RGBW, "RGBW order 6"),
+                               (0x10, 0, "high bit"), (0xFF, 0, "0xFF")):
+            wr(REG_LED_TYPE, bad)
+            sleep_ms(10)
+            _check("LED_TYPE {} made safe".format(why), rd(REG_LED_TYPE), want)
+        wr(REG_LED_TYPE, LED_RGBW | 5)
+        sleep_ms(10)
+        device_reset()
+        _check("LED_TYPE kept by RST", rd(REG_LED_TYPE), LED_RGBW | 5)
+        wr(REG_CTRL, rd(REG_CTRL) | CTRL_SAVE)
+        sleep_ms(5)
+        wait_ctrl_clear(CTRL_SAVE)
+        _check("LED_TYPE kept by SAVE", rd(REG_LED_TYPE), LED_RGBW | 5)
+    finally:
+        wr(REG_LED_TYPE, keep)
+        sleep_ms(10)
+    _check("LED_TYPE put back", rd(REG_LED_TYPE), keep)
+
 def test_reset():
     print("\n--- Reset Test ---")
     device_reset()
@@ -442,6 +479,7 @@ def test_all():
         print("\nDevice not found — aborting.")
         return
     test_fw_version()
+    test_led_type()
     test_reset()
     test_rw_registers()
     test_user_palette()
@@ -462,7 +500,7 @@ def test_all():
 def dump_registers():
     print("\n  Addr  Register     Value  Detail")
     print("  ----  -----------  -----  ------")
-    for reg in list(range(REG_PAL_SEL + 1)) + list(range(REG_GLB_G, REG_SEC_B + 1)):
+    for reg in list(range(REG_LED_TYPE + 1)) + list(range(REG_GLB_G, REG_SEC_B + 1)):
         name   = REG_NAMES.get(reg, "?")
         val    = rd(reg)
         detail = ""
@@ -480,6 +518,8 @@ def dump_registers():
             detail = PATTERNS.get(val, "?")
         elif reg == REG_PAL_SEL:
             detail = PALETTES.get(val, "?")
+        elif reg == REG_LED_TYPE:
+            detail = led_type_name(val)
         print("  0x{:02X}  {:<12} 0x{:02X}   {}".format(reg, name, val, detail))
     n_leds = rd(REG_N_LEDS_LO) | (rd(REG_N_LEDS_HI) << 8)
     print("\n  N_LEDS (16-bit) = {}".format(n_leds))

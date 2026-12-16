@@ -1,5 +1,5 @@
 /*
- * NeoPixel I2C Slave — Space Unicorn firmware v2.1 (buffer-free streaming)
+ * NeoPixel I2C Slave — Space Unicorn firmware v2.2 (buffer-free streaming)
  *
  * Pin map (ATtiny85):
  *   PB0 (pin 5) : I2C SDA
@@ -22,6 +22,9 @@
  *     needing the control app.
  *   - If no I2C write is seen for REG_IDLE_TO seconds, the firmware reverts to
  *     the REG_FALLBACK pattern.
+ *   - REG_LED_TYPE (colour order, RGBW) describes the strip, not the show: it
+ *     is stored in EEPROM as soon as it is written, is loaded at power-on even
+ *     with no saved configuration, and CTRL_RST leaves it alone.
  */
 
 #include <util/delay.h>
@@ -33,11 +36,12 @@
 #include <i2c/i2c_slave_defs.h>
 #include <i2c/i2c_machine.h>
 #include "patterns.h"
+#include "led_type.h"
 
 /* Firmware version, readable over I2C at REG_FW_MAJOR / REG_FW_MINOR.
  * Firmware older than 2.1 has no marker: both registers read 0x00. */
 #define FW_MAJOR      2
-#define FW_MINOR      1
+#define FW_MINOR      2
 #define REG_FW_MAJOR  i2c_reg[0x0E]
 #define REG_FW_MINOR  i2c_reg[0x0F]
 #define STR_(x)       #x
@@ -88,6 +92,27 @@ static volatile uint8_t  btn_event;
                              * SEC_G,SEC_R,SEC_B  (16 bytes) */
 #define EE_CFG_LEN    16
 #define EE_PAL_BASE   (EE_CFG_BASE + EE_CFG_LEN)   /* 17: 48 palette bytes */
+#define EE_LED_TYPE   (EE_PAL_BASE + PAL_ENTRIES * 3)   /* 65: REG_LED_TYPE (2.2+) */
+
+static uint8_t led_type_saved;      /* what EEPROM holds, to write only changes */
+
+/* REG_LED_TYPE: made safe, and kept in EEPROM on its own (not by CTRL_SAVE) */
+static void led_type_store(void)
+{
+    REG_LED_TYPE = led_type_valid(REG_LED_TYPE);
+    if (REG_LED_TYPE != led_type_saved) {
+        eeprom_update_byte((uint8_t *)EE_LED_TYPE, REG_LED_TYPE);
+        led_type_saved = REG_LED_TYPE;
+    }
+}
+
+/* At power-on: an erased byte (0xFF) or a bad value reads as 0 = GRB */
+static void led_type_load(void)
+{
+    uint8_t t = eeprom_read_byte((uint8_t *)EE_LED_TYPE);
+    led_type_saved = t;
+    REG_LED_TYPE = led_type_valid(t);
+}
 
 static const uint8_t cfg_regs[EE_CFG_LEN] = {
     0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
@@ -221,6 +246,10 @@ static void stream_frame(void)
     uint16_t n = active_n_leds();
     uint16_t i;
     uint8_t  sreg;
+    uint8_t  wire[4], nw;
+    struct led_map map;
+
+    led_map_make(REG_LED_TYPE, &map);
 
     if (REG_CTRL & CTRL_IDX_EN) {
         /* Index mode is bounded by the size of the packed index buffer */
@@ -254,7 +283,8 @@ static void stream_frame(void)
         } else {
             compute_led(&pat, i, n, &px);
         }
-        ws2812_sendarray((uint8_t *)&px, 3);
+        nw = led_wire((uint8_t *)&px, &map, wire);
+        ws2812_sendarray(wire, nw);
     }
 
     SREG = sreg;
@@ -288,6 +318,7 @@ int main(void)
 
     if (!load_state())
         do_reset();
+    led_type_load();
 
     apply_fallback();      /* power on into the fallback effect */
     set_fw_version();
@@ -303,6 +334,7 @@ int main(void)
             idle_ticks = 0;
             hb_flash();
             set_fw_version();      /* read-only: undo any write to them */
+            led_type_store();
 
             if (REG_CTRL & CTRL_RST) {
                 do_reset();
