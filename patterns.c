@@ -55,9 +55,19 @@ static uint8_t  s_phase;       /* blink/alternate parity */
 #define BLINK_MAP_BYTES  (BLINK_MAX_LEDS / 8)
 #define MAX_SPARKLES     8
 
-static uint8_t  blink_map[BLINK_MAP_BYTES];
-static uint16_t sparkle_led[MAX_SPARKLES];
-static uint8_t  sparkle_fade[MAX_SPARKLES];   /* 0 = slot inactive/available */
+/* Pattern scratch lives at the end of i2c_reg, under the frame buffer's
+ * tail (i2c_slave_defs.h): main.c calls pat_init() after the frame buffer
+ * has been shown, so it starts clean. */
+struct pat_scratch {
+    uint8_t  blink_map[BLINK_MAP_BYTES];
+    uint16_t sparkle_led[MAX_SPARKLES];
+    uint8_t  sparkle_fade[MAX_SPARKLES];   /* 0 = slot inactive/available */
+};
+_Static_assert(sizeof(struct pat_scratch) == PAT_SCRATCH_BYTES, "PAT_SCRATCH_BYTES");
+#define SCRATCH      ((struct pat_scratch *)&i2c_reg[I2C_N_REG + FB_FREE_BYTES])
+#define blink_map    (SCRATCH->blink_map)
+#define sparkle_led  (SCRATCH->sparkle_led)
+#define sparkle_fade (SCRATCH->sparkle_fade)
 
 /* ------------------------------------------------------------------ */
 /* Utilities                                                            */
