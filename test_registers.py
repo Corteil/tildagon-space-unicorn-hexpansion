@@ -24,6 +24,11 @@ import time
 try:
     from machine import I2C as _MachineI2C, Pin as _Pin
     _PLATFORM = 'micropython'
+    try:
+        import tildagonos as _tildagonos   # noqa: F401  Tildagon badge firmware
+        _PLATFORM = 'tildagon'
+    except ImportError:
+        pass
 except ImportError:
     _PLATFORM = 'linux'
 
@@ -37,6 +42,12 @@ MP_I2C_FREQ = 100_000 # 100 kHz
 
 # Linux (Raspberry Pi) — /dev/i2c-<LINUX_I2C_BUS>
 LINUX_I2C_BUS = 1     # i2c-1 = GPIO 2/3 on all Pi models
+
+# Tildagon badge — the Space Unicorn in a hexpansion port. 0 = scan ports 1-6.
+# On a badge the tool runs every test and a register dump without the menu
+# (mpremote run can't answer input()), then puts back the settings it found.
+#   mpremote run test_registers.py
+BADGE_PORT = 0
 
 # Shared
 ADDR = 0x40
@@ -79,6 +90,28 @@ class _MicroPythonAdapter:
         return list(self._bus.readfrom_mem(ADDR, reg, n))
 
 
+class _TildagonAdapter(_MicroPythonAdapter):
+    """The badge's own I2C bus for a hexpansion port (I2C(port))."""
+
+    def __init__(self):
+        ports = [BADGE_PORT] if BADGE_PORT else range(1, 7)
+        self._bus = None
+        for port in ports:
+            try:
+                bus = _MachineI2C(port)
+                if ADDR in bus.scan():
+                    self._bus = bus
+                    self.port = port
+                    break
+            except Exception:
+                pass
+        if self._bus is None:
+            raise OSError("no Space Unicorn (0x{:02X}) on hexpansion ports {}".format(
+                ADDR, list(ports)))
+        self.description = "Tildagon badge, hexpansion port {} (I2C({}))".format(
+            self.port, self.port)
+
+
 class _LinuxAdapter:
     def __init__(self):
         try:
@@ -116,7 +149,9 @@ _adapter = None
 
 def _init():
     global _adapter
-    if _PLATFORM == 'micropython':
+    if _PLATFORM == 'tildagon':
+        _adapter = _TildagonAdapter()
+    elif _PLATFORM == 'micropython':
         _adapter = _MicroPythonAdapter()
     else:
         _adapter = _LinuxAdapter()
@@ -134,6 +169,10 @@ REG_IDLE_TO    = 0x07
 REG_PARAM1     = 0x08
 REG_PARAM2     = 0x09
 REG_PAL_SEL    = 0x0A
+REG_FW_MAJOR   = 0x0E   # read-only firmware version (2.1+; older reads 0)
+REG_FW_MINOR   = 0x0F
+
+FW_EXPECTED    = (2, 1)
 
 REG_GLB_G      = 0x10
 REG_GLB_R      = 0x11
@@ -173,12 +212,15 @@ REG_NAMES = {
     REG_IDLE_TO: "IDLE_TO", REG_PARAM1: "PARAM1", REG_PARAM2: "PARAM2",
     REG_PAL_SEL: "PAL_SEL", REG_GLB_G: "GLB_G", REG_GLB_R: "GLB_R",
     REG_GLB_B: "GLB_B", REG_SEC_G: "SEC_G", REG_SEC_R: "SEC_R",
-    REG_SEC_B: "SEC_B",
+    REG_SEC_B: "SEC_B", REG_FW_MAJOR: "FW_MAJOR", REG_FW_MINOR: "FW_MINOR",
 }
 
-# Expected values after do_reset() — init_color={0x00,0xFF,0x00} => pure red on WS2812
+# Expected values after CTRL_RST — init_color={0x00,0xFF,0x00} => pure red on WS2812.
+# The firmware runs do_reset() and then apply_fallback(), so it comes back running
+# the fallback pattern: CTRL = PAT_EN and PATTERN = FALLBACK (7, Rainbow), not
+# do_reset()'s own CTRL 0x00 / PATTERN 0x01 (SOLID).
 RESET_DEFAULTS = {
-    REG_CTRL: 0x00, REG_PATTERN: 0x01, REG_SPEED: 0x0A, REG_FALLBACK: 0x07,
+    REG_CTRL: 0x04, REG_PATTERN: 0x07, REG_SPEED: 0x0A, REG_FALLBACK: 0x07,
     REG_N_LEDS_LO: 0x40, REG_N_LEDS_HI: 0x00, REG_N_COLS: 0x08,
     REG_IDLE_TO: 0x00, REG_PARAM1: 0x01, REG_PARAM2: 0x05, REG_PAL_SEL: 0x00,
     REG_GLB_G: 0x00, REG_GLB_R: 0xFF, REG_GLB_B: 0x00,
@@ -203,9 +245,22 @@ def rd(reg):            return _adapter.read_reg(reg)
 def wr_block(reg, d):   _adapter.write_block(reg, d)
 def rd_block(reg, n):   return _adapter.read_block(reg, n)
 
+def wait_ctrl_clear(bit, timeout_ms=1000):
+    """Poll CTRL until `bit` clears; returns the ms it took, or None on timeout.
+    A save writes up to 64 EEPROM bytes at ~3.4 ms each (213 ms measured when
+    every byte changed), and the firmware handles nothing else meanwhile."""
+    waited = 0
+    while rd(REG_CTRL) & bit:
+        if waited >= timeout_ms:
+            return None
+        sleep_ms(5)
+        waited += 5
+    return waited
+
 def device_reset():
     wr(REG_CTRL, CTRL_RST)
-    sleep_ms(50)
+    sleep_ms(5)
+    wait_ctrl_clear(CTRL_RST)
 
 # ── Test framework ────────────────────────────────────────────────────────────
 
@@ -252,6 +307,26 @@ def test_scan():
         return True
     _fail_msg("Device NOT found at 0x{:02X}".format(ADDR))
     return False
+
+def fw_version():
+    """(major, minor) from the firmware; (0, 0) means 2.0 or older (no marker)."""
+    d = rd_block(REG_FW_MAJOR, 2)
+    return d[0], d[1]
+
+def test_fw_version():
+    print("\n--- Firmware Version ---")
+    major, minor = fw_version()
+    if (major, minor) == (0, 0):
+        _fail_msg("No version marker: firmware 2.0 or older")
+        return
+    print("  Firmware {}.{}".format(major, minor))
+    _check("FW_MAJOR", major, FW_EXPECTED[0])
+    _check("FW_MINOR", minor, FW_EXPECTED[1])
+    wr(REG_FW_MAJOR, 0x55)
+    wr(REG_FW_MINOR, 0xAA)
+    sleep_ms(20)
+    _check("FW_MAJOR after write (read-only)", rd(REG_FW_MAJOR), major)
+    _check("FW_MINOR after write (read-only)", rd(REG_FW_MINOR), minor)
 
 def test_reset():
     print("\n--- Reset Test ---")
@@ -327,7 +402,10 @@ def test_ctrl_bits():
 def test_save_autoclear():
     print("\n--- CTRL_SAVE Auto-clear ---")
     wr(REG_CTRL, CTRL_SAVE)
-    sleep_ms(20)   # allow the ATtiny85 main loop to process the write and EEPROM save
+    sleep_ms(5)
+    ms = wait_ctrl_clear(CTRL_SAVE)   # the EEPROM save can take ~200 ms
+    if ms is not None:
+        print("  SAVE cleared after ~{} ms".format(ms))
     _check("SAVE auto-cleared", rd(REG_CTRL) & CTRL_SAVE, 0x00)
 
 def test_pattern_select():
@@ -363,6 +441,7 @@ def test_all():
     if not test_scan():
         print("\nDevice not found — aborting.")
         return
+    test_fw_version()
     test_reset()
     test_rw_registers()
     test_user_palette()
@@ -404,6 +483,10 @@ def dump_registers():
         print("  0x{:02X}  {:<12} 0x{:02X}   {}".format(reg, name, val, detail))
     n_leds = rd(REG_N_LEDS_LO) | (rd(REG_N_LEDS_HI) << 8)
     print("\n  N_LEDS (16-bit) = {}".format(n_leds))
+    major, minor = fw_version()
+    print("  Firmware       = {}".format(
+        "{}.{}".format(major, minor) if (major, minor) != (0, 0)
+        else "2.0 or older (no version marker)"))
     print("\n  User palette (first 4 entries):")
     for i in range(4):
         d = rd_block(PAL_BASE + i * 3, 3)
@@ -588,6 +671,40 @@ MENU = """
    q  Quit
 """
 
+# Registers the save test overwrites in the ATtiny's EEPROM (config 0x01-0x0A,
+# colours 0x10-0x15, palette 0x20-0x4F), put back after a badge run.
+def _snapshot():
+    return (rd_block(0x00, 0x0B), rd_block(0x10, 6), rd_block(PAL_BASE, PAL_ENTRIES * 3))
+
+def _restore(snap):
+    ctrl, colours, palette = snap
+    device_reset()
+    wr_block(0x01, ctrl[1:0x0B])
+    wr_block(0x10, colours)
+    wr_block(PAL_BASE, palette)
+    wr(REG_CTRL, ctrl[0] & (CTRL_GLB | CTRL_PAT_EN | CTRL_IDX_EN))
+    sleep_ms(10)
+    wr(REG_CTRL, rd(REG_CTRL) | CTRL_SAVE)
+    sleep_ms(5)
+    wait_ctrl_clear(CTRL_SAVE)
+
+def badge_main():
+    print("\nSpace Unicorn I2C Register Test Tool")
+    print("Platform: Tildagon badge (no menu: all tests, then a dump)")
+    _init()
+    print(_adapter.description)
+    snap = _snapshot()
+    n = snap[0][REG_N_LEDS_LO] | (snap[0][REG_N_LEDS_HI] << 8)
+    print("Settings found: pattern {}, {} LEDs (put back and saved afterwards)".format(
+        PATTERNS.get(snap[0][REG_PATTERN], "?"), n))
+    try:
+        test_all()
+        dump_registers()
+    finally:
+        _restore(snap)
+        print("\nSettings put back and saved: pattern {}, {} LEDs".format(
+            PATTERNS.get(rd(REG_PATTERN), "?"), rd(REG_N_LEDS_LO) | (rd(REG_N_LEDS_HI) << 8)))
+
 def main():
     print("\nSpace Unicorn I2C Register Test Tool")
     print("Platform: " + _PLATFORM)
@@ -635,4 +752,7 @@ def main():
 
     print("Bye.")
 
-main()
+if _PLATFORM == 'tildagon':
+    badge_main()
+else:
+    main()
