@@ -134,6 +134,10 @@ REG_IDLE_TO    = 0x07
 REG_PARAM1     = 0x08
 REG_PARAM2     = 0x09
 REG_PAL_SEL    = 0x0A
+REG_FW_MAJOR   = 0x0E   # read-only firmware version (2.1+; older reads 0)
+REG_FW_MINOR   = 0x0F
+
+FW_EXPECTED    = (2, 1)
 
 REG_GLB_G      = 0x10
 REG_GLB_R      = 0x11
@@ -173,7 +177,7 @@ REG_NAMES = {
     REG_IDLE_TO: "IDLE_TO", REG_PARAM1: "PARAM1", REG_PARAM2: "PARAM2",
     REG_PAL_SEL: "PAL_SEL", REG_GLB_G: "GLB_G", REG_GLB_R: "GLB_R",
     REG_GLB_B: "GLB_B", REG_SEC_G: "SEC_G", REG_SEC_R: "SEC_R",
-    REG_SEC_B: "SEC_B",
+    REG_SEC_B: "SEC_B", REG_FW_MAJOR: "FW_MAJOR", REG_FW_MINOR: "FW_MINOR",
 }
 
 # Expected values after do_reset() — init_color={0x00,0xFF,0x00} => pure red on WS2812
@@ -252,6 +256,26 @@ def test_scan():
         return True
     _fail_msg("Device NOT found at 0x{:02X}".format(ADDR))
     return False
+
+def fw_version():
+    """(major, minor) from the firmware; (0, 0) means 2.0 or older (no marker)."""
+    d = rd_block(REG_FW_MAJOR, 2)
+    return d[0], d[1]
+
+def test_fw_version():
+    print("\n--- Firmware Version ---")
+    major, minor = fw_version()
+    if (major, minor) == (0, 0):
+        _fail_msg("No version marker: firmware 2.0 or older")
+        return
+    print("  Firmware {}.{}".format(major, minor))
+    _check("FW_MAJOR", major, FW_EXPECTED[0])
+    _check("FW_MINOR", minor, FW_EXPECTED[1])
+    wr(REG_FW_MAJOR, 0x55)
+    wr(REG_FW_MINOR, 0xAA)
+    sleep_ms(20)
+    _check("FW_MAJOR after write (read-only)", rd(REG_FW_MAJOR), major)
+    _check("FW_MINOR after write (read-only)", rd(REG_FW_MINOR), minor)
 
 def test_reset():
     print("\n--- Reset Test ---")
@@ -363,6 +387,7 @@ def test_all():
     if not test_scan():
         print("\nDevice not found — aborting.")
         return
+    test_fw_version()
     test_reset()
     test_rw_registers()
     test_user_palette()
@@ -404,6 +429,10 @@ def dump_registers():
         print("  0x{:02X}  {:<12} 0x{:02X}   {}".format(reg, name, val, detail))
     n_leds = rd(REG_N_LEDS_LO) | (rd(REG_N_LEDS_HI) << 8)
     print("\n  N_LEDS (16-bit) = {}".format(n_leds))
+    major, minor = fw_version()
+    print("  Firmware       = {}".format(
+        "{}.{}".format(major, minor) if (major, minor) != (0, 0)
+        else "2.0 or older (no version marker)"))
     print("\n  User palette (first 4 entries):")
     for i in range(4):
         d = rd_block(PAL_BASE + i * 3, 3)

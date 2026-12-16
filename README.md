@@ -158,6 +158,8 @@ by RAM.
 | 0x08        | **PARAM1**     | Pattern-specific parameter                      | 0x01  |
 | 0x09        | **PARAM2**     | Pattern-specific parameter                      | 0x05  |
 | 0x0A        | **PAL_SEL**    | Palette selector (0=user, 1–7=predefined)       | 0x00  |
+| 0x0E        | **FW_MAJOR**   | Firmware version, major (read-only)             | 0x02  |
+| 0x0F        | **FW_MINOR**   | Firmware version, minor (read-only)             | 0x01  |
 | 0x10        | **GLB_G**      | Primary colour — green                          | 0x00  |
 | 0x11        | **GLB_R**      | Primary colour — red                            | 0xFF  |
 | 0x12        | **GLB_B**      | Primary colour — blue                           | 0x00  |
@@ -172,6 +174,18 @@ value of 0 is treated as 64. `PATTERN`, `SPEED`, `PARAM1`/`PARAM2` and colours
 are unchanged in meaning from earlier firmware, but have moved address.
 
 > WS2812 byte order on the wire is **G, R, B**.
+
+---
+
+## Firmware Version (0x0E, 0x0F)
+
+From firmware 2.1, `FW_MAJOR` and `FW_MINOR` hold the firmware version. They
+are read-only: the firmware puts the values back after every I2C write.
+Firmware 2.0 and older has no marker, so both read `0x00`.
+
+The flash also holds the text `SpaceUnicorn fw 2.1`, so an ISP read of a chip
+shows its version. Images of older firmware read from real chips are in
+[`firmware-old/`](firmware-old/).
 
 ---
 

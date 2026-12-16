@@ -1,5 +1,5 @@
 /*
- * NeoPixel I2C Slave — Space Unicorn firmware v2 (buffer-free streaming)
+ * NeoPixel I2C Slave — Space Unicorn firmware v2.1 (buffer-free streaming)
  *
  * Pin map (ATtiny85):
  *   PB0 (pin 5) : I2C SDA
@@ -33,6 +33,19 @@
 #include <i2c/i2c_slave_defs.h>
 #include <i2c/i2c_machine.h>
 #include "patterns.h"
+
+/* Firmware version, readable over I2C at REG_FW_MAJOR / REG_FW_MINOR.
+ * Firmware older than 2.1 has no marker: both registers read 0x00. */
+#define FW_MAJOR      2
+#define FW_MINOR      1
+#define REG_FW_MAJOR  i2c_reg[0x0E]
+#define REG_FW_MINOR  i2c_reg[0x0F]
+#define STR_(x)       #x
+#define STR(x)        STR_(x)
+
+/* The same version as text in flash, so an ISP read of the chip shows it */
+const char fw_id[] PROGMEM __attribute__((used)) =
+    "SpaceUnicorn fw " STR(FW_MAJOR) "." STR(FW_MINOR);
 
 #define PIN_NEOPIXEL  PB3
 #define PIN_HB_LED    PB1
@@ -252,6 +265,18 @@ static void stream_frame(void)
 /* Main                                                                 */
 /* ------------------------------------------------------------------ */
 
+static inline void set_fw_version(void)
+{
+    REG_FW_MAJOR = FW_MAJOR;
+    REG_FW_MINOR = FW_MINOR;
+}
+
+/* One read of fw_id, so --gc-sections keeps the text in flash */
+static void keep_fw_id(void)
+{
+    (void)pgm_read_byte(&fw_id[0]);
+}
+
 int main(void)
 {
     DDRB  = (1 << PIN_NEOPIXEL) | (1 << PIN_HB_LED);
@@ -265,6 +290,8 @@ int main(void)
         do_reset();
 
     apply_fallback();      /* power on into the fallback effect */
+    set_fw_version();
+    keep_fw_id();
 
     i2c_init();
     sei();
@@ -275,6 +302,7 @@ int main(void)
         if (changed) {
             idle_ticks = 0;
             hb_flash();
+            set_fw_version();      /* read-only: undo any write to them */
 
             if (REG_CTRL & CTRL_RST) {
                 do_reset();
