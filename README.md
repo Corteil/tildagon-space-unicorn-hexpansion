@@ -23,6 +23,10 @@ NeoPixels, controlled over I²C from a Tildagon badge.
   ([`hardware/`](hardware/)).
 - 📇 **EMF hexpansion registry** — VID `0x1969` / PID `0x5355`, for OTA firmware:
   <https://github.com/emfcamp/hexpansion-firmwares/tree/main/0x1969/0x5355>
+  (that is the badge app on the hexpansion's EEPROM; the ATtiny's firmware isn't updated over the
+  air)
+- 🗺️ **Plans** — [`plans/I2C_BOOTLOADER.md`](plans/I2C_BOOTLOADER.md): firmware updates through
+  the badge slot, after a one-time install. The app repo's `HANDOVER.md` has where things stand.
 
 ---
 
@@ -85,6 +89,11 @@ cd tildagon-space-unicorn-hexpansion
 make fuses  # MUST be run once on any new or replacement chip
 make        # build and flash
 ```
+
+**Flashing while the Space Unicorn is in a badge:** the ISP pins are the I²C pins, so hold the badge
+in the REPL first (`mpremote exec "import time; time.sleep(90)"`), or verify fails at random bytes;
+reset the badge afterwards. Flashing erases the ATtiny's EEPROM (EESAVE is off): set N_LEDS and
+the fallback again and SAVE. Planned: flashing from a badge with the SWD Programmer app's ISP mode.
 
 The default programmer is **Atmel-ICE (ISP)**. To use a different programmer
 edit the top of `Makefile`:
