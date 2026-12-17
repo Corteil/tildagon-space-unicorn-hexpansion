@@ -123,13 +123,13 @@ always build from source so the hex matches the current code.
 
 | Section | Used    | Available |
 |---------|---------|-----------|
-| Flash   | 4168 B  | 8192 B    |
-| RAM     | 416 B   | 512 B     |
+| Flash   | 4244 B  | 8192 B    |
+| RAM     | 418 B   | 512 B     |
 
-Firmware 3.0. The RAM figure includes the 384-byte register file and frame
-buffer; the 96 bytes left are the stack. The deepest call chain is about 57
+Firmware 3.1, built with `build.sh`'s options (the Makefile's give a larger build). The RAM figure includes
+the 384-byte register file and frame buffer; the 94 bytes left are the stack. The deepest call chain is about 57
 bytes, and `STACK_FREE` (0x1C) reports what the chip has really left (39 bytes
-never touched on the dev board).
+never touched on the dev board with 3.0).
 
 ---
 
@@ -171,7 +171,7 @@ register byte.
 | 0x01        | **PATTERN**    | Pattern ID (0–10, see table below)              | 0x01  |
 | 0x02        | **SPEED**      | Ticks per animation frame (1=fast, 255=slow)    | 0x0A  |
 | 0x03        | **FALLBACK**   | Pattern ID run on boot / after an idle timeout  | 0x07  |
-| 0x04        | **N_LEDS_LO**  | Active LED count, low byte                      | 0x40  |
+| 0x04        | **N_LEDS_LO**  | Active LED count, low byte (3.1+: LEDs dropped by a smaller count go dark) | 0x40  |
 | 0x05        | **N_LEDS_HI**  | Active LED count, high byte                     | 0x00  |
 | 0x06        | **N_COLS**     | Matrix columns for RAINBOW_MTX (0 ⇒ 8)          | 0x08  |
 | 0x07        | **IDLE_TO**    | Inactivity timeout in seconds before reverting to FALLBACK (0=off) | 0x00 |
@@ -181,7 +181,7 @@ register byte.
 | 0x0B        | **LED_TYPE**   | Colour order + RGBW (2.2+, see below; kept by RST, stored at once) | 0x00 (GRB) |
 | 0x0D        | **CAPS**       | What the firmware does (read-only, 3.0+): bit 0 LED_TYPE, bit 1 frame buffer | 0x03 |
 | 0x0E        | **FW_MAJOR**   | Firmware version, major (read-only)             | 0x03  |
-| 0x0F        | **FW_MINOR**   | Firmware version, minor (read-only)             | 0x00  |
+| 0x0F        | **FW_MINOR**   | Firmware version, minor (read-only)             | 0x01  |
 | 0x10        | **GLB_G**      | Primary colour — green                          | 0x00  |
 | 0x11        | **GLB_R**      | Primary colour — red                            | 0xFF  |
 | 0x12        | **GLB_B**      | Primary colour — blue                           | 0x00  |
@@ -282,7 +282,7 @@ From firmware 2.1, `FW_MAJOR` and `FW_MINOR` hold the firmware version (2.2 adds
 are read-only: the firmware puts the values back after every I2C write.
 Firmware 2.0 and older has no marker, so both read `0x00`.
 
-The flash also holds the text `SpaceUnicorn fw 3.0`, so an ISP read of a chip
+The flash also holds the text `SpaceUnicorn fw 3.1`, so an ISP read of a chip
 shows its version. Images of older firmware read from real chips are in
 [`firmware-old/`](firmware-old/).
 
@@ -410,7 +410,7 @@ On a badge the tool finds the Space Unicorn by scanning ports 1–6 (or set
 back the settings it found and saves them, since the save test overwrites the
 ATtiny's EEPROM. `LED_TYPE` is tested too (on 2.2+) and put back as it was, and
 the frame buffer on 3.0+ (data port, read back, formats, SHOW, stack room).
-Firmware 3.0: 164 tests pass.
+Firmware 3.0 and 3.1: 164 tests pass.
 
 The pixel formats and colour orders also have PC tests:
 
