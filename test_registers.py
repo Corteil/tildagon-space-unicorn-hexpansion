@@ -99,7 +99,9 @@ class _TildagonAdapter(_MicroPythonAdapter):
         for port in ports:
             try:
                 bus = _MachineI2C(port)
-                if ADDR in bus.scan():
+                # Another board can answer at the same address (the SD hexpansion does) and then fail
+                # every read: only a port whose firmware version register reads back will do
+                if ADDR in bus.scan() and len(bus.readfrom_mem(ADDR, REG_FW_MAJOR, 1)) == 1:
                     self._bus = bus
                     self.port = port
                     break
