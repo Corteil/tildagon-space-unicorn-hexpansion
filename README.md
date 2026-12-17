@@ -410,7 +410,7 @@ On a badge the tool finds the Space Unicorn by scanning ports 1–6 (or set
 back the settings it found and saves them, since the save test overwrites the
 ATtiny's EEPROM. `LED_TYPE` is tested too (on 2.2+) and put back as it was, and
 the frame buffer on 3.0+ (data port, read back, formats, SHOW, stack room).
-Firmware 3.0: 164 tests pass. 3.1 (LEDs past a smaller N_LEDS go dark): not run yet.
+Firmware 3.0 and 3.1: 164 tests pass.
 
 The pixel formats and colour orders also have PC tests:
 
