@@ -184,7 +184,7 @@ CTRL_SHOW      = 0x40
 REG_FW_MAJOR   = 0x0E   # read-only firmware version (2.1+; older reads 0)
 REG_FW_MINOR   = 0x0F
 
-FW_EXPECTED    = (3, 0)
+FW_EXPECTED    = (3, 1)
 
 REG_GLB_G      = 0x10
 REG_GLB_R      = 0x11

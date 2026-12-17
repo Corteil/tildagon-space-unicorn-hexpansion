@@ -46,7 +46,7 @@
 /* Firmware version, readable over I2C at REG_FW_MAJOR / REG_FW_MINOR.
  * Firmware older than 2.1 has no marker: both registers read 0x00. */
 #define FW_MAJOR      3
-#define FW_MINOR      0
+#define FW_MINOR      1
 #define REG_FW_MAJOR  i2c_reg[0x0E]
 #define REG_FW_MINOR  i2c_reg[0x0F]
 #define STR_(x)       #x
@@ -267,6 +267,10 @@ static void apply_fallback(void)
 /* Buffer-free frame streaming                                          */
 /* ------------------------------------------------------------------ */
 
+/* LEDs the last frame lit: when N_LEDS shrinks, the LEDs past the new count
+ * still hold their last colour, so the next frame sends them black (3.1). */
+static uint16_t shown_n;
+
 static inline uint16_t active_n_leds(void)
 {
     uint16_t n = ((uint16_t)REG_N_LEDS_HI << 8) | REG_N_LEDS_LO;
@@ -327,6 +331,15 @@ static void stream_frame(void)
         nw = led_wire((uint8_t *)&px, &map, wire);
         ws2812_sendarray(wire, nw);
     }
+
+    /* Black for the LEDs the count no longer reaches; n is at least 1, so nw
+     * already holds this strip's bytes per LED (3, or 4 for RGBW) */
+    if (shown_n > n) {
+        wire[0] = wire[1] = wire[2] = wire[3] = 0;   /* nw: the last LED's */
+        for (i = n; i < shown_n; i++)
+            ws2812_sendarray(wire, nw);
+    }
+    shown_n = n;
 
     SREG = sreg;
     _delay_us(50);   /* latch */
